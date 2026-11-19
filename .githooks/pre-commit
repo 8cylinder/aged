@@ -47,7 +47,7 @@ have 8.16, which predates that command. Install a current release:
 
 If a newer release is installed, check which binary comes first on PATH:
 
-  command -v -a gitleaks
+  type -a gitleaks
 
 EOF
     exit 1

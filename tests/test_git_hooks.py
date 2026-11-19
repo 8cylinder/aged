@@ -122,7 +122,7 @@ def test_unparseable_version_without_git_support(tmp_path: Path) -> None:
     assert "8.19" in result.stderr
     assert "found: version is set by build process at" in result.stderr
     assert "found: ersion" not in result.stderr
-    assert "command -v -a gitleaks" in result.stderr
+    assert "type -a gitleaks" in result.stderr
     assert "gitleaks#installing" in result.stderr
 
 
