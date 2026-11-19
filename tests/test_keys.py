@@ -23,7 +23,7 @@ def test_keygen_default_location(runner: CliRunner) -> None:
     assert result.exit_code == 0
     path = key_path()
     assert path.exists()
-    assert str(path) in result.stdout
+    assert str(path) in result.stdout.replace("\n", "")
     public = read_key_public(path)
     assert public in result.stdout
     assert public.startswith("age1")
@@ -57,7 +57,7 @@ def test_keygen_custom_path(runner: CliRunner, tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert target.exists()
     assert _mode(target) == 0o600
-    assert str(target) in result.stdout
+    assert str(target) in result.stdout.replace("\n", "")
 
 
 def test_keygen_short_option(runner: CliRunner, tmp_path: Path) -> None:

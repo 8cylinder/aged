@@ -22,7 +22,9 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 def _project_version() -> str:
     data = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text("utf-8"))
-    return data["project"]["version"]
+    value = data["project"]["version"]
+    assert isinstance(value, str)
+    return value
 
 
 @pytest.mark.parametrize("option", ["-h", "--help"])
