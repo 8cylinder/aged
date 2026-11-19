@@ -1,0 +1,93 @@
+[project]
+name = "aged"
+version = "0.1.0"
+description = "Keep a file encrypted at rest while you edit it in the clear."
+readme = "README.md"
+requires-python = ">=3.15"
+license = "GPL-2.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "8cylinder" }]
+keywords = ["age", "encryption", "cli"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "Operating System :: POSIX",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Security :: Cryptography",
+]
+dependencies = [
+  "click>=8.1",
+  "platformdirs>=4",
+  "pyrage>=1.4",
+  "rich>=13",
+]
+
+[project.scripts]
+aged = "aged.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/8cylinder/aged"
+Repository = "https://github.com/8cylinder/aged"
+Issues = "https://github.com/8cylinder/aged/issues"
+
+[dependency-groups]
+dev = [
+  "myst-parser",
+  "pyrage-stubs",
+  "pytest>=8",
+  "pytest-cov>=6",
+  "ruff",
+  "sphinx>=9",
+  "sphinx-click>=6",
+  "ty",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "aged"
+
+[tool.ruff]
+line-length = 80
+target-version = "py315"
+preview = true
+
+[tool.ruff.lint]
+extend-select = ["ANN", "PGH003", "PYI"]
+
+[tool.ruff.lint.per-file-ignores]
+# Click's paragraph marker is a literal backspace (\b), which D301 forbids.
+"src/aged/cli.py" = ["D301"]
+# completions.py assembles a bash script from many small pieces.
+"src/aged/completions.py" = ["FURB113"]
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "warn"
+unsound-assignment = "error"
+unsound-return = "error"
+unsound-yield = "error"
+unsupported-dynamic-base = "warn"
+division-by-zero = "warn"
+possibly-missing-attribute = "warn"
+possibly-missing-import = "warn"
+
+[tool.ty.analysis]
+strict-equality-semantics = true
+strict-generic-narrowing = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config --cov=aged --cov-branch --cov-report=term-missing"
+
+[tool.coverage.run]
+branch = true
+source = ["aged"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true

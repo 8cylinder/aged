@@ -1,0 +1,71 @@
+SHELL := bash
+
+.DEFAULT_GOAL := help
+.PHONY: help sync hooks fmt fmt-check lint lint-check type test secrets man check ci build install install-completions install-man uninstall upgrade clean
+
+help:  ## Show this help
+	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-20s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+sync:  ## Install or update dependencies
+	uv sync --all-groups
+
+hooks:  ## Install the git hook that blocks secrets
+	git config core.hooksPath .githooks
+
+fmt:  ## Format code
+	uv run ruff format .
+
+fmt-check:  ## Check formatting without changing files
+	uv run ruff format --check .
+
+lint:  ## Lint and apply safe fixes
+	uv run ruff check --fix .
+
+lint-check:  ## Lint without changing files
+	uv run ruff check .
+
+type:  ## Type-check the project
+	uv run ty check
+
+test:  ## Run tests
+	uv run pytest
+
+secrets:  ## Scan the repository history for secrets
+	gitleaks git --redact --no-banner
+
+man:  ## Build the man page
+	uv run sphinx-build -W -b man docs docs/_build/man
+
+check: fmt-check lint-check type test man  ## Run all checks without changing files
+
+ci:  ## Install locked dependencies and run all checks
+	uv sync --locked --all-groups
+	$(MAKE) check
+	$(MAKE) secrets
+
+build:  ## Build the wheel and sdist
+	uv build
+
+install:  ## Install the app, bash completions, and man page
+	uv tool install --editable --force .
+	$(MAKE) install-completions install-man
+
+install-completions:  ## Generate and install bash completions
+	uv run aged --completions
+
+MANPAGE := docs/_build/man/aged.1
+MANDIR ?= $(if $(XDG_DATA_HOME),$(XDG_DATA_HOME),$(HOME)/.local/share)/man/man1
+
+install-man: man  ## Install the man page
+	mkdir -p "$(MANDIR)"
+	install -m 644 "$(MANPAGE)" "$(MANDIR)/aged.1"
+
+uninstall:  ## Remove the installed tool
+	uv tool uninstall aged
+
+upgrade:  ## Upgrade dependencies and the lockfile
+	uv sync --upgrade --all-groups
+
+clean:  ## Remove build and test artifacts
+	rm -rf build dist docs/_build .pytest_cache .ruff_cache .ty_cache .coverage htmlcov
+	find . -type d -name __pycache__ -prune -exec rm -rf {} +
