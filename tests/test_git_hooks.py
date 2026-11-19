@@ -94,3 +94,38 @@ def test_successful_scan_records_arguments(tmp_path: Path) -> None:
 def test_failing_scan_propagates(tmp_path: Path) -> None:
     result = _run(tmp_path, _stub(tmp_path, exit_code=1))
     assert result.returncode == 1
+
+
+def test_unparseable_version_checks_git_support(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        _stub(tmp_path, version="Version is set by build process"),
+    )
+    assert result.returncode == 0
+    assert "integer expected" not in result.stderr
+    log = (tmp_path / "gitleaks.log").read_text("utf-8")
+    assert "git --help" in log
+    assert "git --staged --redact --no-banner --verbose" in log
+
+
+def test_unparseable_version_without_git_support(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        _stub(
+            tmp_path,
+            version="Version is set by build process",
+            exit_code=1,
+        ),
+    )
+    assert result.returncode == 1
+    assert "integer expected" not in result.stderr
+    assert "8.19" in result.stderr
+    assert "no version reported" in result.stderr
+    assert "gitleaks#installing" in result.stderr
+
+
+def test_empty_version_checks_git_support(tmp_path: Path) -> None:
+    result = _run(tmp_path, _stub(tmp_path, version=""))
+    assert result.returncode == 0
+    log = (tmp_path / "gitleaks.log").read_text("utf-8")
+    assert "git --help" in log
