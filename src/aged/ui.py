@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import Literal
 
 from rich.console import Console
 from rich.markup import escape
@@ -43,6 +44,12 @@ def _environment_disables_color() -> bool:
     return bool(os.environ.get("NO_COLOR")) or os.environ.get("TERM") == "dumb"
 
 
+def _color_system(force_terminal: bool | None) -> Literal["standard"] | None:
+    # TERM=dumb suppresses color detection even when force_terminal is set,
+    # so a forced console needs an explicit color system.
+    return "standard" if force_terminal else None
+
+
 def make_ui(mode: str) -> Ui:
     """Build a console pair for one of the --color modes.
 
@@ -68,12 +75,14 @@ def make_ui(mode: str) -> Ui:
         force_terminal=force_terminal,
         no_color=no_color,
         highlight=False,
+        color_system=_color_system(force_terminal),
     )
     err = Console(
         stderr=True,
         force_terminal=force_terminal,
         no_color=no_color,
         highlight=False,
+        color_system=_color_system(force_terminal),
     )
     return Ui(out=out, err=err)
 
