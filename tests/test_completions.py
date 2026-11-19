@@ -31,6 +31,7 @@ def demo() -> None:
 @click.option("--tag", multiple=True)
 @click.option("-v", "--verbose", count=True)
 @click.option("--pair", nargs=2)
+@click.option("--point", type=(click.Choice(["a", "b"]), int))
 @click.option("--secret-option", hidden=True)
 @click.argument("first", type=click.Choice(["one", "two"]))
 @click.argument("rest", nargs=-1, type=click.Path())
@@ -187,6 +188,18 @@ def test_file_option_completion(tmp_path: Path) -> None:
     script = _script(tmp_path)
     matches = _complete(script, ["demo", "run", "--file", ""], 3)
     assert "alpha.txt" in matches
+
+
+def test_option_tuple_uses_first_type(tmp_path: Path) -> None:
+    script = _script(tmp_path)
+    assert _complete(script, ["demo", "run", "--point", ""], 3) == ["a", "b"]
+
+
+def test_parent_options_are_not_offered_in_children(tmp_path: Path) -> None:
+    script = _script(tmp_path)
+    options = _complete(script, ["demo", "run", "--"], 2)
+    assert "--help" in options
+    assert "--completions" not in options
 
 
 def test_datetime_and_number_have_no_suggestions(tmp_path: Path) -> None:

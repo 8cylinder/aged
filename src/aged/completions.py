@@ -84,12 +84,19 @@ def _option_infos(command: click.Command) -> list[_OptionInfo]:
         if not isinstance(param, click.Option) or param.hidden:
             continue
         takes_value = not param.is_flag and not param.count
+        kind = _type_kind(param.type) if takes_value else "none"
+        choices = _choices(param.type)
+        if kind == "tuple":
+            kinds = _tuple_kinds(param.type)
+            tuple_choices = _tuple_choices(param.type)
+            kind = kinds[0] if kinds else "none"
+            choices = tuple_choices[0] if tuple_choices else ()
         infos.append(
             _OptionInfo(
                 names=(*param.opts, *param.secondary_opts),
                 takes_value=takes_value,
-                kind=_type_kind(param.type) if takes_value else "none",
-                choices=_choices(param.type),
+                kind=kind,
+                choices=choices,
                 nargs=param.nargs if takes_value else 0,
                 long=next(
                     (opt for opt in param.opts if opt.startswith("--")),
