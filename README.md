@@ -16,8 +16,6 @@ the encrypted version.
 - Python 3.15 or newer.
 - bash 4.4 or newer for bash completions.
 - bash-completion 2.18 or newer if you want completions to load automatically.
-- gitleaks 8.19 or newer to commit; see the
-  [gitleaks install instructions](https://github.com/gitleaks/gitleaks#installing).
 - Linux or macOS. Other POSIX systems work when `pyrage` ships a wheel.
 
 ## Installation
@@ -163,7 +161,6 @@ use `make install` from a clone, or build it with `make man`.
 
 ```console
 make sync     # install dependencies
-make hooks    # install the gitleaks commit hook (once per clone)
 make fmt      # format
 make lint     # lint and apply safe fixes
 make type     # type-check with ty
@@ -177,10 +174,6 @@ Run one test with:
 ```console
 uv run pytest tests/test_vault.py::test_round_trip
 ```
-
-`make hooks` sets `core.hooksPath` for this clone. `git commit --no-verify`
-bypasses the hook; CI runs `make secrets` as the enforceable gate. `make
-secrets` needs `gitleaks` on `PATH`.
 
 ## License
 
