@@ -1,0 +1,232 @@
+#!/usr/bin/env bin-python.bash
+
+
+import sys
+import re
+from pathlib import Path
+import subprocess
+import click
+import tempfile
+
+
+def log(msg: str, msg_type: str = "info") -> None:
+    msg_types = {
+        "info": ["INFO", "green"],
+        "warn": ["WARN", "yellow"],
+        "error": [" ERR", "red"],
+        "cmd": [" CMD", "cyan"],
+    }
+    status = msg_types[msg_type][0]
+    is_error = False
+    if status in ["WARN", "ERROR"]:
+        is_error = True
+    color = msg_types[msg_type][1]
+    status = click.style(status, fg=color, bold=True)
+    msg = click.style(msg, fg=color)
+    out = f"{status}: {msg}"
+    click.secho(out, err=is_error)
+
+
+def log_error(msg: str) -> None:
+    log(msg, msg_type="error")
+
+
+def log_cmd(msg: str | list[str]) -> None:
+    if type(msg) == list:
+        msg = " ".join(msg)
+    log(str(msg), msg_type="cmd")
+
+
+def warn(msg: str) -> None:
+    log(msg, msg_type="warn")
+
+
+def error(msg: str) -> None:
+    log_error(msg)
+    sys.exit(1)
+
+
+class Age:
+    AGE_DIR = Path("~/.age").expanduser()
+    AGE_KEY = Path("age.key")
+
+    def __init__(
+        self, target: Path, force: bool = False, dry_run: bool = False
+    ) -> None:
+        if dry_run:
+            log("dry run")
+        self.dry_run = dry_run
+
+        self.secret = self.AGE_DIR / self.AGE_KEY
+        if not self.secret.exists():
+            error(f"Key file does not exist: {self.secret}")
+        self.public = self.get_public_key(self.secret)
+        log(f"secret key: {self.secret}")
+        log(f"public key: {self.public}")
+
+        AGE_SUFFIX = ".age"
+        if str(target).endswith(AGE_SUFFIX):
+            new_name = str(target)[: -len(AGE_SUFFIX)]
+            target = Path(new_name)
+        self.target = target
+
+        self.encrypted = Path(f"{target}.age")
+
+        self.force = force
+
+    def get_public_key(self, secret: Path) -> str:
+        pub_re = "age[^ ]*$"
+        pub_key = ""
+        with open(self.secret) as f:
+            for line in f:
+                match = re.search(pub_re, line)
+                if match:
+                    pub_key = match[0]
+                    pub_key = pub_key.strip()
+
+        if not pub_key:
+            error(f"The public key could not be found in: {self.secret}")
+
+        return pub_key
+
+    def encrypt(self) -> None:
+        force = ""
+        if self.force and self.encrypted.exists():
+            force = f"mv {self.encrypted} {self.encrypted}.bak && "
+
+        cmd = f"{force}age -r {self.public} -o {self.encrypted} {self.target}"
+        self.run_cmd(cmd)
+
+    def decrypt(self) -> None:
+        if not self.encrypted.exists():
+            error(f"Encrypted file not found: {self.encrypted}")
+        force = ""
+        if self.force:
+            force = f"mv {self.target} {self.target}.bak && "
+
+        cmd = f"{force}age --decrypt -i {self.secret} -o {self.target} {self.encrypted}"
+        self.run_cmd(cmd)
+
+    def diff(self) -> None:
+        if not self.encrypted.exists():
+            error(f"Encrypted file not found: {self.encrypted}")
+        result = None
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.run_cmd(
+                f"age --decrypt -i {self.secret} -o {tmpdir}/{self.target.name} {self.encrypted}"
+            )
+            result = self.run_cmd(
+                f"diff --color=always {self.target} {tmpdir}/{self.target.name}",
+                use_pager=True,
+            )
+        if not self.dry_run and not result:
+            log("Files are the same")
+        elif not self.dry_run:
+            warn(f"{self.target} does not match the encrypted version")
+            sys.exit(1)
+
+    def meld(self) -> None:
+        if not self.encrypted.exists():
+            error(f"Encrypted file not found: {self.encrypted}")
+        result = None
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.run_cmd(
+                f"age --decrypt -i {self.secret} -o {tmpdir}/{self.target.name} {self.encrypted}"
+            )
+            result = self.run_cmd(f"meld {self.target} {tmpdir}/{self.target.name}")
+        if not self.dry_run and not result:
+            log("Files are the same")
+
+    def view(self) -> None:
+        if not self.encrypted.exists():
+            error(f"Encrypted file not found: {self.encrypted}")
+        cmd = f"age --decrypt -i {self.secret} {self.encrypted}"
+        self.run_cmd(cmd, use_pager=True)
+
+    def run_cmd(self, cmd: str, use_pager: bool = False, quiet: bool = False) -> str:
+        log_cmd(cmd)
+        result = ""
+        if not self.dry_run:
+            result = subprocess.getoutput(cmd)
+            if result and use_pager:
+                click.echo_via_pager(result)
+            elif result and not quiet:
+                log(result)
+        return result
+
+
+ACTION_OPTIONS = ["encrypt", "decrypt", "diff", "meld", "view"]
+CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
+
+
+@click.command(context_settings=CONTEXT_SETTINGS)
+# @click.argument('action', type=click.Choice(['e', 'd', 'c', 'm', 'v']))
+@click.argument("action", type=click.Choice(ACTION_OPTIONS))
+@click.argument("filename", type=click.Path(exists=True))
+# @click.option('-r', '--recipients', type=click.Path(exists=True),
+#               help='File with list of recipients public keys.')
+@click.option(
+    "-f",
+    "--force",
+    is_flag=True,
+    help="Backup & delete destination files if they exist.",
+)
+@click.option("-d", "--dry-run", is_flag=True, help="Only output the shell commands.")
+def aged(action: str, filename: str, force: bool, dry_run: bool = False) -> None:
+    """👴 Convinience wrapper around the age encryption tool.
+
+    \b
+    Usage:
+    ------
+
+    \b
+    The first argument must be one of:
+    encrypt
+    decrypt
+    diff (using diff)
+    meld (using meld)
+    view (output encrypted file to console)
+
+    FILENAME is the name of the non encrypted file that will be acted
+    on.
+
+    \b
+    \b
+    Setup:
+    ------
+
+    Go to https://github.com/FiloSottile/age to get age or use
+    brew/apt/etc to install it.
+
+    After age is installed, these commands will setup age for use by
+    this script:
+
+    \b
+      mkdir ~/.age
+      age-keygen -o ~/.age/age.key
+
+    Age github: https://github.com/FiloSottile/age
+
+    """
+
+    target = Path(filename)
+    age = Age(target, force, dry_run)
+
+    if action in ACTION_OPTIONS:
+        method = getattr(age, action)
+        method()
+
+    # if action == 'e':
+    #     age.encrypt()
+    # elif action == 'd':
+    #     age.decrypt()
+    # elif action == 'c':
+    #     age.compare()
+    # elif action == 'm':
+    #     age.meld()
+    # elif action == 'v':
+    #     age.view()
+
+
+if __name__ == "__main__":
+    aged()
