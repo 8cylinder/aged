@@ -76,7 +76,7 @@ def test_old_gitleaks(tmp_path: Path) -> None:
     result = _run(tmp_path, _stub(tmp_path, version="8.16.0"))
     assert result.returncode == 1
     assert "8.19" in result.stderr
-    assert "found: 8.16.0" in result.stderr
+    assert "found: 8.16.0 at" in result.stderr
 
 
 def test_version_prefix_is_stripped(tmp_path: Path) -> None:
@@ -113,14 +113,16 @@ def test_unparseable_version_without_git_support(tmp_path: Path) -> None:
         tmp_path,
         _stub(
             tmp_path,
-            version="Version is set by build process",
+            version="version is set by build process",
             exit_code=1,
         ),
     )
     assert result.returncode == 1
     assert "integer expected" not in result.stderr
     assert "8.19" in result.stderr
-    assert "no version reported" in result.stderr
+    assert "found: version is set by build process at" in result.stderr
+    assert "found: ersion" not in result.stderr
+    assert "command -v -a gitleaks" in result.stderr
     assert "gitleaks#installing" in result.stderr
 
 
