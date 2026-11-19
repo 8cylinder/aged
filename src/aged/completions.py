@@ -33,6 +33,7 @@ class _PositionalInfo:
     choices: tuple[str, ...]
     nargs: int
     tuple_kinds: tuple[str, ...] = ()
+    tuple_choices: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass
@@ -71,8 +72,13 @@ def _tuple_kinds(param_type: object) -> tuple[str, ...]:
     return ()
 
 
-def _option_infos(command: click.Command, name: str) -> list[_OptionInfo]:
-    context = click.Context(command, info_name=name)
+def _tuple_choices(param_type: object) -> tuple[tuple[str, ...], ...]:
+    if isinstance(param_type, click.types.Tuple):
+        return tuple(_choices(inner) for inner in param_type.types)
+    return ()
+
+
+def _option_infos(command: click.Command) -> list[_OptionInfo]:
     infos: list[_OptionInfo] = []
     for param in command.params:
         if not isinstance(param, click.Option) or param.hidden:
@@ -91,11 +97,11 @@ def _option_infos(command: click.Command, name: str) -> list[_OptionInfo]:
                 ),
             )
         )
-    help_option = command.get_help_option(context)
-    if help_option is not None:
+    if command.add_help_option:
+        names = command.context_settings.get("help_option_names", ["--help"])
         infos.append(
             _OptionInfo(
-                names=(*help_option.opts, *help_option.secondary_opts),
+                names=tuple(str(name) for name in names),
                 takes_value=False,
                 kind="none",
                 choices=(),
@@ -117,6 +123,7 @@ def _positional_infos(command: click.Command) -> list[_PositionalInfo]:
                 choices=_choices(param.type),
                 nargs=param.nargs,
                 tuple_kinds=_tuple_kinds(param.type),
+                tuple_choices=_tuple_choices(param.type),
             )
         )
     return infos
@@ -130,7 +137,7 @@ def _walk(group: click.Group, prog_name: str) -> dict[int, _Node]:
         node = _Node(
             ident=ident,
             name=name,
-            options=_option_infos(command, name),
+            options=_option_infos(command),
             positionals=_positional_infos(command),
             is_group=isinstance(command, click.Group),
         )
@@ -190,13 +197,14 @@ def _slot_cases(
             if positional.kind == "tuple" and positional.tuple_kinds
             else (positional.kind,)
         )
+        choices = positional.tuple_choices or (positional.choices,) * len(kinds)
         if positional.nargs == -1:
-            variadic = (kinds[0], positional.choices)
+            variadic = (kinds[0], choices[0])
             break
         count = max(positional.nargs, 1)
         for offset in range(count):
-            kind = kinds[offset % len(kinds)]
-            cases.append((slot, kind, positional.choices))
+            index = offset % len(kinds)
+            cases.append((slot, kinds[index], choices[index]))
             slot += 1
     return cases, variadic
 
@@ -332,8 +340,6 @@ def _emit_command_function(
         for option in value_options:
             patterns = "|".join(option.names)
             calls = _value_call(option.kind, option.choices, '"$cur"')
-            if not calls:
-                continue
             lines.append(f"            {patterns})")
             lines.extend(f"                {call}" for call in calls)
             lines.append("                return")
