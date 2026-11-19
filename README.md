@@ -31,9 +31,9 @@ make sync
 make install
 ```
 
-`make install` installs the command with `uv tool install`, generates bash
-completions, and installs the man page. It writes only to your user
-directories and does not use `sudo`.
+`make install` runs `make sync` first, then installs the command with `uv tool
+install`, generates bash completions, and installs the man page. It writes only
+to your user directories and does not use `sudo`.
 
 ## Quick start
 

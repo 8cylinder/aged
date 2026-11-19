@@ -46,7 +46,7 @@ ci:  ## Install locked dependencies and run all checks
 build:  ## Build the wheel and sdist
 	uv build
 
-install:  ## Install the app, bash completions, and man page
+install: sync  ## Install the app, bash completions, and man page
 	uv tool install --editable --force .
 	$(MAKE) install-completions install-man
 
