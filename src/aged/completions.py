@@ -1,4 +1,4 @@
-"""Generate and install a static bash completion script."""
+"""Generate and install static bash completion scripts."""
 
 from __future__ import annotations
 
@@ -6,559 +6,536 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import click
+from click import types as click_types
 
 SCRIPT_SUFFIX = ".bash"
-MIN_BASH = (4, 4)
 
-
-@dataclass(frozen=True)
-class _OptionInfo:
-    names: tuple[str, ...]
-    takes_value: bool
-    kind: str
-    choices: tuple[str, ...]
-    nargs: int
-    long: str | None
-
-
-@dataclass(frozen=True)
-class _PositionalInfo:
-    kind: str
-    choices: tuple[str, ...]
-    nargs: int
-    tuple_kinds: tuple[str, ...] = ()
-    tuple_choices: tuple[tuple[str, ...], ...] = ()
+_ParamType = Any
 
 
 @dataclass
-class _Node:
-    ident: int
+class _OptionSpec:
+    """Completion metadata for one option."""
+
+    key: str
+    opts: tuple[str, ...]
+    takes_value: bool
+    nargs: int
+    param_type: _ParamType
+
+
+@dataclass
+class _ArgumentSpec:
+    """Completion metadata for one positional argument."""
+
+    param_type: _ParamType
+    nargs: int
+
+
+@dataclass
+class _CommandSpec:
+    """Completion metadata for one command in the click tree."""
+
+    function: str
     name: str
-    options: list[_OptionInfo] = field(default_factory=list)
-    positionals: list[_PositionalInfo] = field(default_factory=list)
-    children: list[tuple[str, int]] = field(default_factory=list)
-    is_group: bool = False
+    options: list[_OptionSpec] = field(default_factory=list)
+    arguments: list[_ArgumentSpec] = field(default_factory=list)
+    children: list[_CommandSpec] = field(default_factory=list)
 
 
-def _type_kind(param_type: object) -> str:
-    if isinstance(param_type, click.Choice):
-        return "choice"
-    if isinstance(param_type, click.types.Tuple):
-        return "tuple"
-    if isinstance(param_type, click.Path):
-        if param_type.file_okay is False:
-            return "dir"
-        return "file"
-    if isinstance(param_type, click.File):
-        return "file"
-    return "none"
+@dataclass
+class _Generator:
+    """Build completion metadata from a click command tree."""
 
+    prog_name: str
+    next_id: int = 1
 
-def _choices(param_type: object) -> tuple[str, ...]:
-    if isinstance(param_type, click.Choice):
-        return tuple(str(choice) for choice in param_type.choices)
-    return ()
+    @property
+    def root_function(self) -> str:
+        """Return the shell function name registered with bash."""
+        return f"_{_sanitize(self.prog_name)}_complete"
 
+    def _build(
+        self,
+        command: click.Command,
+        name: str,
+        *,
+        root: bool = False,
+    ) -> _CommandSpec:
+        """Recursively collect completion metadata for one command."""
+        if root:
+            function = self.root_function
+        else:
+            function = f"_{_sanitize(self.prog_name)}_cmd_{self.next_id}"
+            self.next_id += 1
 
-def _tuple_kinds(param_type: object) -> tuple[str, ...]:
-    if isinstance(param_type, click.types.Tuple):
-        return tuple(_type_kind(inner) for inner in param_type.types)
-    return ()
+        spec = _CommandSpec(function=function, name=name)
+        settings = command.context_settings or {}
+        context = click.Context(
+            command,
+            info_name=name,
+            help_option_names=list(
+                settings.get("help_option_names", ["--help"])
+            ),
+        )
+        options: list[click.Option] = [
+            param
+            for param in command.params
+            if isinstance(param, click.Option) and not param.hidden
+        ]
+        help_option = command.get_help_option(context)
+        if help_option is not None and not help_option.hidden:
+            options.append(help_option)
 
-
-def _tuple_choices(param_type: object) -> tuple[tuple[str, ...], ...]:
-    if isinstance(param_type, click.types.Tuple):
-        return tuple(_choices(inner) for inner in param_type.types)
-    return ()
-
-
-def _option_infos(command: click.Command) -> list[_OptionInfo]:
-    infos: list[_OptionInfo] = []
-    for param in command.params:
-        if not isinstance(param, click.Option) or param.hidden:
-            continue
-        takes_value = not param.is_flag and not param.count
-        kind = _type_kind(param.type) if takes_value else "none"
-        choices = _choices(param.type)
-        if kind == "tuple":
-            kinds = _tuple_kinds(param.type)
-            tuple_choices = _tuple_choices(param.type)
-            kind = kinds[0] if kinds else "none"
-            choices = tuple_choices[0] if tuple_choices else ()
-        infos.append(
-            _OptionInfo(
-                names=(*param.opts, *param.secondary_opts),
-                takes_value=takes_value,
-                kind=kind,
-                choices=choices,
-                nargs=param.nargs if takes_value else 0,
-                long=next(
-                    (opt for opt in param.opts if opt.startswith("--")),
-                    None,
-                ),
+        for index, option in enumerate(options):
+            takes_value = not option.is_flag and not option.count
+            spec.options.append(
+                _OptionSpec(
+                    key=str(index),
+                    opts=tuple(option.opts + option.secondary_opts),
+                    takes_value=takes_value,
+                    nargs=max(1, option.nargs) if takes_value else 0,
+                    param_type=option.type,
+                )
             )
-        )
-    if command.add_help_option:
-        names = command.context_settings.get("help_option_names", ["--help"])
-        infos.append(
-            _OptionInfo(
-                names=tuple(str(name) for name in names),
-                takes_value=False,
-                kind="none",
-                choices=(),
-                nargs=0,
-                long=None,
-            )
-        )
-    return infos
+
+        for param in command.params:
+            if isinstance(param, click.Argument):
+                spec.arguments.append(
+                    _ArgumentSpec(
+                        param_type=param.type,
+                        nargs=param.nargs,
+                    )
+                )
+
+        if isinstance(command, click.Group):
+            for child_name in command.list_commands(context):
+                child = command.get_command(context, child_name)
+                if child is None or child.hidden:
+                    continue
+                spec.children.append(self._build(child, child_name))
+        return spec
 
 
-def _positional_infos(command: click.Command) -> list[_PositionalInfo]:
-    infos: list[_PositionalInfo] = []
-    for param in command.params:
-        if not isinstance(param, click.Argument):
-            continue
-        infos.append(
-            _PositionalInfo(
-                kind=_type_kind(param.type),
-                choices=_choices(param.type),
-                nargs=param.nargs,
-                tuple_kinds=_tuple_kinds(param.type),
-                tuple_choices=_tuple_choices(param.type),
-            )
-        )
-    return infos
-
-
-def _walk(group: click.Group, prog_name: str) -> dict[int, _Node]:
-    nodes: dict[int, _Node] = {}
-    counter = [0]
-
-    def visit(command: click.Command, name: str, ident: int) -> None:
-        node = _Node(
-            ident=ident,
-            name=name,
-            options=_option_infos(command),
-            positionals=_positional_infos(command),
-            is_group=isinstance(command, click.Group),
-        )
-        nodes[ident] = node
-        if not isinstance(command, click.Group):
-            return
-        for child_name, child in command.commands.items():
-            if child.hidden:
-                continue
-            counter[0] += 1
-            child_id = counter[0]
-            node.children.append((child_name, child_id))
-            visit(child, child_name, child_id)
-
-    visit(group, prog_name, 0)
-    return nodes
-
-
-def _function_name(prog_name: str) -> str:
-    sanitized = re.sub(r"[^A-Za-z0-9]+", "_", prog_name).strip("_").lower()
-    return f"_{sanitized}_complete"
-
-
-def _cmd_function(prog_name: str, ident: int) -> str:
-    return f"{_function_name(prog_name)}_cmd_{ident}"
-
-
-def _pos_function(prog_name: str, ident: int) -> str:
-    return f"{_function_name(prog_name)}_cmd_{ident}_pos"
-
-
-def _words(values: list[str]) -> str:
-    return " ".join(shlex.quote(value) for value in values)
-
-
-def _value_call(kind: str, choices: tuple[str, ...], value: str) -> list[str]:
-    if kind == "choice":
-        return [f"_aged_words {value} {_words(list(choices))}"]
-    if kind == "file":
-        return [f"_aged_file {value}"]
-    if kind == "dir":
-        return [f"_aged_dir {value}"]
-    return []
-
-
-def _slot_cases(
-    positionals: list[_PositionalInfo],
-) -> tuple[
-    list[tuple[int, str, tuple[str, ...]]], tuple[str, tuple[str, ...]] | None
-]:
-    cases: list[tuple[int, str, tuple[str, ...]]] = []
-    variadic: tuple[str, tuple[str, ...]] | None = None
-    slot = 0
-    for positional in positionals:
-        kinds = (
-            positional.tuple_kinds
-            if positional.kind == "tuple" and positional.tuple_kinds
-            else (positional.kind,)
-        )
-        choices = positional.tuple_choices or (positional.choices,) * len(kinds)
-        if positional.nargs == -1:
-            variadic = (kinds[0], choices[0])
-            break
-        count = max(positional.nargs, 1)
-        for offset in range(count):
-            index = offset % len(kinds)
-            cases.append((slot, kinds[index], choices[index]))
-            slot += 1
-    return cases, variadic
-
-
-def _emit_positional_function(
-    lines: list[str],
-    prog_name: str,
-    node: _Node,
-) -> None:
-    function = _pos_function(prog_name, node.ident)
-    lines.append(f"{function}() {{")
-    lines.append('    local slot="$1"')
-    lines.append('    local cur="${COMP_WORDS[COMP_CWORD]}"')
-    lines.append('    case "$slot" in')
-    cases, variadic = _slot_cases(node.positionals)
-    for slot, kind, choices in cases:
-        calls = _value_call(kind, choices, '"$cur"')
-        if not calls:
-            continue
-        lines.append(f"        {slot})")
-        lines.extend(f"            {call}" for call in calls)
-        lines.append("            ;;")
-    if variadic is not None:
-        kind, choices = variadic
-        calls = _value_call(kind, choices, '"$cur"')
-        if calls:
-            lines.append("        *)")
-            lines.extend(f"            {call}" for call in calls)
-            lines.append("            ;;")
-    lines.append("    esac")
-    lines.append("}")
-    lines.append("")
-
-
-def _emit_helpers(lines: list[str]) -> None:
-    lines.extend([
-        "_aged_words() {",
-        '    local value="$1"',
-        "    shift",
-        '    COMPREPLY=( $(compgen -W "$*" -- "$value") )',
-        "}",
-        "",
-        "_aged_file() {",
-        '    local value="${1-}"',
-        "    if declare -F _filedir >/dev/null 2>&1; then",
-        '        local _aged_saved_cur="$cur"',
-        '        cur="$value"',
-        "        _filedir",
-        '        cur="$_aged_saved_cur"',
-        "    else",
-        '        COMPREPLY=( $(compgen -f -- "$value") )',
-        "    fi",
-        "}",
-        "",
-        "_aged_dir() {",
-        '    local value="${1-}"',
-        "    if declare -F _filedir >/dev/null 2>&1; then",
-        '        local _aged_saved_cur="$cur"',
-        '        cur="$value"',
-        "        _filedir -d",
-        '        cur="$_aged_saved_cur"',
-        "    else",
-        '        COMPREPLY=( $(compgen -d -- "$value") )',
-        "    fi",
-        "}",
-        "",
-    ])
-
-
-def _emit_command_function(
-    lines: list[str],
-    prog_name: str,
-    node: _Node,
-) -> None:
-    function = _cmd_function(prog_name, node.ident)
-    option_names: list[str] = []
-    value_options: list[_OptionInfo] = []
-    for option in node.options:
-        option_names.extend(option.names)
-        if option.takes_value:
-            value_options.append(option)
-
-    lines.append(f"{function}() {{")
-    lines.append('    local base="${1:-1}"')
-    lines.append('    local cur="${COMP_WORDS[COMP_CWORD]}"')
-    lines.append('    local prev=""')
-    lines.append("    if (( COMP_CWORD > 0 )); then")
-    lines.append('        prev="${COMP_WORDS[COMP_CWORD-1]}"')
-    lines.append("    fi")
-    lines.append("    COMPREPLY=()")
-    lines.append("")
-    lines.append("    local i w after_dd=0 slot=0 skip=0")
-    lines.append("    for ((i=base; i < COMP_CWORD; i++)); do")
-    lines.append('        w="${COMP_WORDS[i]}"')
-    lines.append("        if (( skip > 0 )); then")
-    lines.append("            ((skip--))")
-    lines.append("            continue")
-    lines.append("        fi")
-    lines.append('        if [[ $w == "--" ]]; then')
-    lines.append("            after_dd=1")
-    lines.append("            continue")
-    lines.append("        fi")
-    lines.append("        if (( after_dd )); then")
-    lines.append("            ((slot++))")
-    lines.append("            continue")
-    lines.append("        fi")
-    if value_options:
-        lines.append('        case "$w" in')
-        for option in value_options:
-            if option.nargs <= 0:
-                continue
-            patterns = "|".join(option.names)
-            lines.append(f"            {patterns})")
-            lines.append(f"                ((skip+={option.nargs}))")
-            lines.append("                continue")
-            lines.append("                ;;")
-            long_names = [
-                name for name in option.names if name.startswith("--")
-            ]
-            for long_name in long_names:
-                lines.append(f"            {long_name}=*) continue ;;")
-        lines.append("            -*) continue ;;")
-        lines.append("        esac")
-    else:
-        lines.append("        if [[ $w == -* ]]; then continue; fi")
-    lines.append("        ((slot++))")
-    lines.append("    done")
-    lines.append("")
-
-    if value_options:
-        lines.append("    if (( ! after_dd )); then")
-        lines.append('        case "$prev" in')
-        for option in value_options:
-            patterns = "|".join(option.names)
-            calls = _value_call(option.kind, option.choices, '"$cur"')
-            lines.append(f"            {patterns})")
-            lines.extend(f"                {call}" for call in calls)
-            lines.append("                return")
-            lines.append("                ;;")
-        lines.append("        esac")
-        lines.append("    fi")
-        lines.append("")
-
-        lines.append("    if (( ! after_dd )) && [[ $cur == --*=* ]]; then")
-        lines.append('        local name="${cur%%=*}"')
-        lines.append('        local value="${cur#*=}"')
-        lines.append('        case "$name" in')
-        for option in value_options:
-            if option.long is None:
-                continue
-            calls = _value_call(option.kind, option.choices, '"$value"')
-            if not calls:
-                continue
-            lines.append(f"            {option.long})")
-            lines.extend(f"                {call}" for call in calls)
-            lines.append(
-                "                compopt -o nospace 2>/dev/null || true"
-            )
-            lines.append("                return")
-            lines.append("                ;;")
-        lines.append("        esac")
-        lines.append("    fi")
-        lines.append("")
-
-    lines.append("    if (( ! after_dd )) && [[ $cur == -* ]]; then")
-    if option_names:
-        lines.append(f'        _aged_words "$cur" {_words(option_names)}')
-    lines.append("        return")
-    lines.append("    fi")
-    lines.append("")
-
-    if node.children:
-        child_names = [name for name, _ in node.children]
-        lines.append(f'    _aged_words "$cur" {_words(child_names)}')
-        if node.positionals:
-            lines.append(f'    {_pos_function(prog_name, node.ident)} "$slot"')
-        lines.append("    return")
-    elif node.positionals:
-        lines.append(f'    {_pos_function(prog_name, node.ident)} "$slot"')
-    lines.append("}")
-    lines.append("")
-
-
-def _emit_router(
-    lines: list[str],
-    prog_name: str,
-    nodes: dict[int, _Node],
-    root_name: str,
-) -> None:
-    function = _function_name(prog_name)
-    lines.append(f"{function}() {{")
-    lines.append("    local i w cmd=0 start=1 skip=0")
-    lines.append("    for ((i=1; i < COMP_CWORD; i++)); do")
-    lines.append('        w="${COMP_WORDS[i]}"')
-    lines.append("        if (( skip > 0 )); then")
-    lines.append("            ((skip--))")
-    lines.append("            continue")
-    lines.append("        fi")
-    dispatch: list[str] = []
-    skip_patterns: list[tuple[str, int]] = []
-    for node in nodes.values():
-        for child_name, child_id in node.children:
-            dispatch.append(f"            {node.ident}:{child_name})")
-            dispatch.append(f"                cmd={child_id}")
-            dispatch.append("                start=$((i + 1))")
-            dispatch.append("                continue")
-            dispatch.append("                ;;")
-        if not node.is_group:
-            continue
-        for option in node.options:
-            if not option.takes_value or option.nargs <= 0:
-                continue
-            for name in option.names:
-                skip_patterns.append((f"{node.ident}:{name}", option.nargs))
-    if dispatch:
-        lines.append('        case "$cmd:$w" in')
-        lines.extend(dispatch)
-        lines.append("        esac")
-    if skip_patterns:
-        lines.append('        case "$cmd:$w" in')
-        for pattern, count in skip_patterns:
-            lines.append(f"            {pattern}) skip={count} ;;")
-        lines.append("        esac")
-    lines.append("    done")
-    lines.append(f'    {_function_name(prog_name)}_cmd_"$cmd" "$start"')
-    lines.append("}")
-    lines.append("")
-    lines.append(
-        f"complete -o nosort -o bashdefault -o default -F "
-        f"{function} {shlex.quote(root_name)}"
-    )
-    lines.append("")
-
-
-def generate_bash(group: click.Group, prog_name: str, version: str) -> str:
-    """Return the complete bash completion script."""
-    nodes = _walk(group, prog_name)
+def generate_bash(group: click.Command, prog_name: str, version: str) -> str:
+    """Return the complete static bash completion script."""
+    generator = _Generator(prog_name=prog_name)
+    spec = generator._build(group, prog_name, root=True)
     lines = [
         f"# bash completion for {prog_name} {version}",
         (
-            "# Generated by "
-            f"`{prog_name} --completions`; this file is "
-            "overwritten on every run."
+            f"# Generated by `{prog_name} --completions`; "
+            "do not edit. This file is overwritten."
         ),
+        "# Requires bash >= 4.4.",
+        "",
+        _prefix_function(prog_name),
         "",
     ]
-    _emit_helpers(lines)
-    for node in nodes.values():
-        if not node.is_group and node.positionals:
-            _emit_positional_function(lines, prog_name, node)
-    for node in nodes.values():
-        _emit_command_function(lines, prog_name, node)
-    _emit_router(lines, prog_name, nodes, prog_name)
-    return "\n".join(lines)
-
-
-def completion_dir() -> Path:
-    """Return the directory that holds the completion script."""
-    user_dir = os.environ.get("BASH_COMPLETION_USER_DIR", "")
-    if user_dir:
-        first = next(
-            (part for part in user_dir.split(":") if part),
-            "",
+    for command in _walk(spec):
+        lines.extend(
+            _render_function(
+                command,
+                prog_name,
+                is_root=command is spec,
+            )
         )
-        if first:
-            return Path(first).expanduser() / "bash-completion" / "completions"
-    data_home = os.environ.get("XDG_DATA_HOME", "")
-    if data_home:
-        return Path(data_home).expanduser() / "bash-completion" / "completions"
-    return (
-        Path("~/.local/share").expanduser() / "bash-completion" / "completions"
+        lines.append("")
+    lines.append(
+        f"complete -o nosort -o bashdefault -o default "
+        f"-F {spec.function} {shlex.quote(prog_name)}"
     )
+    return "\n".join(lines) + "\n"
 
 
-def bash_version() -> tuple[int, int] | None:
-    """Return the major and minor version of bash on PATH, if any."""
-    bash = shutil.which("bash")
-    if bash is None:
-        return None
-    script = 'printf "%s %s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'
-    try:
-        result = subprocess.run(
-            [bash, "-c", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    parts = result.stdout.split()
-    if len(parts) != 2:
-        return (0, 0)
-    try:
-        return (int(parts[0]), int(parts[1]))
-    except ValueError:
-        return (0, 0)
+def _prefix_function(prog_name: str) -> str:
+    """Return the helper that prefixes values for --option=value."""
+    return f"""\
+_{_sanitize(prog_name)}_prefix_results() {{
+    local _prefix=$1
+    local _i
+    for (( _i = 0; _i < ${{#COMPREPLY[@]}}; _i++ )); do
+        COMPREPLY[_i]="${{_prefix}}=${{COMPREPLY[_i]}}"
+    done
+}}"""
 
 
-def _warn_about_bash() -> None:
-    found = bash_version()
-    if found is None:
-        click.echo(
-            "warning: bash was not found; the completion file was still "
-            "written.",
-            err=True,
-        )
-        return
-    if found < MIN_BASH:
-        click.echo(
-            f"warning: bash {found[0]}.{found[1]} is older than 4.4; the "
-            "completion script needs bash >= 4.4 when it is sourced.",
-            err=True,
-        )
+def completion_path(prog: str) -> Path:
+    """Return the bash completion script path for ``prog``."""
+    return _completion_dir() / f"{prog}{SCRIPT_SUFFIX}"
 
 
-def _write_script(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, tmp_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-    )
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+def has_bash_completion(prog: str) -> bool:
+    """Return True when ``prog``'s bash completion script is installed."""
+    return completion_path(prog).is_file()
 
 
 def install_bash_completion(
-    group: click.Group, prog_name: str, version: str
+    group: click.Command, prog_name: str, version: str
 ) -> Path:
-    """Write the script, print its path, and return the path."""
-    path = completion_dir() / f"{prog_name}{SCRIPT_SUFFIX}"
-    _write_script(path, generate_bash(group, prog_name, version))
-    _warn_about_bash()
-    click.echo(str(path))
-    click.echo(
-        f"To use it in this shell:\n  source {path}\n\n"
-        "On macOS, /bin/bash is 3.2; install a newer bash (for example "
-        "`brew install bash`). zsh is not supported.",
-        err=True,
-    )
+    """Write the script atomically, remove stale names, and return the path."""
+    path = completion_path(prog_name)
+    script = generate_bash(group, prog_name, version)
+    warning = _bash_warning()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, name = tempfile.mkstemp(
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            text=True,
+        )
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o644)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(script)
+            Path(name).replace(path)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
+        path.with_name(prog_name).unlink(missing_ok=True)
+    except OSError as exc:
+        raise OSError(
+            f"could not write completion script {path}: {exc}"
+        ) from exc
+
+    click.echo(path)
+    click.echo(f"To use it in this shell:\n  source {path}", err=True)
+    if warning is not None:
+        click.echo(f"warning: {warning}", err=True)
     return path
+
+
+def _completion_dir() -> Path:
+    """Return bash-completion's per-user completions directory."""
+    user_dir = os.environ.get("BASH_COMPLETION_USER_DIR", "")
+    for entry in user_dir.split(os.pathsep):
+        if entry.strip():
+            return (Path(entry).expanduser() / "completions").absolute()
+
+    data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    if data_home:
+        base = Path(data_home).expanduser()
+    else:
+        base = Path.home() / ".local" / "share"
+    return (base / "bash-completion" / "completions").absolute()
+
+
+def _bash_warning() -> str | None:
+    """Return a warning when bash is unavailable."""
+    if shutil.which("bash") is None:
+        return (
+            "bash was not found; the completion script still works "
+            "when sourced from bash >= 4.4."
+        )
+    return None
+
+
+def _walk(spec: _CommandSpec) -> list[_CommandSpec]:
+    """Return a command and all of its descendants."""
+    result = [spec]
+    for child in spec.children:
+        result.extend(_walk(child))
+    return result
+
+
+def _render_function(
+    spec: _CommandSpec, prog_name: str, *, is_root: bool
+) -> list[str]:
+    """Render the bash completion function for one command."""
+    safe_name = _sanitize(prog_name)
+    pending = f"_{safe_name}_pending"
+    pending_index = f"{pending}_index"
+    lines = [f"{spec.function}() {{"]
+    lines.append("    local start=1" if is_root else "    local start=${1:-1}")
+    lines.append("    local cur=${COMP_WORDS[COMP_CWORD]}")
+    lines.append("    local i word _opt _child _choice")
+    lines.append("    local positionals=0")
+    lines.append("    local no_opts=0")
+    lines.append(f"    local {pending}=''")
+    lines.append(f"    local {pending_index}=0")
+    lines.append("    local _need=0")
+
+    opts = sorted({opt for option in spec.options for opt in option.opts})
+    lines.append(
+        "    local -a _opts=("
+        + " ".join(shlex.quote(opt) for opt in opts)
+        + ")"
+    )
+    if spec.children:
+        lines.append(
+            "    local -a _children=("
+            + " ".join(shlex.quote(child.name) for child in spec.children)
+            + ")"
+        )
+    lines.append("")
+    lines.append("    for (( i = start; i < COMP_CWORD; i++ )); do")
+    lines.append("        word=${COMP_WORDS[i]}")
+    lines.append("        if (( no_opts == 0 )); then")
+    lines.append("            if [[ $word == '--' ]]; then")
+    lines.append("                no_opts=1")
+    lines.append("                continue")
+    lines.append("            fi")
+    lines.append('            case "$word" in')
+
+    value_options = [option for option in spec.options if option.takes_value]
+    for option in value_options:
+        patterns = "|".join(shlex.quote(opt) for opt in option.opts)
+        lines.append(f"                {patterns})")
+        lines.append(f"                    _need={option.nargs}")
+        lines.append(
+            "                    while (( _need > 0 "
+            "&& i + 1 < COMP_CWORD )); do"
+        )
+        lines.append("                        i=$((i + 1))")
+        lines.append("                        _need=$((_need - 1))")
+        lines.append("                    done")
+        lines.append("                    if (( _need > 0 )); then")
+        lines.append(
+            f"                        {pending}={shlex.quote(option.key)}"
+        )
+        lines.append(
+            f"                        {pending_index}="
+            f"$(({option.nargs} - _need))"
+        )
+        lines.append("                    fi")
+        lines.append("                    continue")
+        lines.append("                    ;;")
+    lines.append("            esac")
+    lines.append("            if [[ $word == -* ]]; then")
+    lines.append("                continue")
+    lines.append("            fi")
+    lines.append("        fi")
+
+    if spec.children:
+        lines.append("        if (( no_opts == 0 && positionals == 0 )); then")
+        lines.append('            case "$word" in')
+        for child in spec.children:
+            lines.append(
+                f"                {shlex.quote(child.name)}) "
+                f"{child.function} $((i + 1)); return 0 ;;"
+            )
+        lines.append("            esac")
+        lines.append("        fi")
+    lines.append("        positionals=$((positionals + 1))")
+    lines.append("    done")
+    lines.append("")
+
+    lines.extend(_render_equals_completion(value_options, prog_name))
+    lines.append("")
+    lines.append("    if (( no_opts == 0 )); then")
+    lines.append("        if [[ $cur == -* ]]; then")
+    lines.append('            for _opt in "${_opts[@]}"; do')
+    lines.append(
+        '                [[ $_opt == "$cur"* ]] && COMPREPLY+=( "$_opt" )'
+    )
+    lines.append("            done")
+    lines.append("            return 0")
+    lines.append("        fi")
+    lines.append("    fi")
+    lines.append("")
+    lines.extend(
+        _render_pending_completion(value_options, pending, pending_index)
+    )
+    lines.append("")
+
+    lines.extend(_render_positionals(spec.arguments))
+    if spec.children:
+        lines.append("    if (( no_opts == 0 && positionals == 0 )); then")
+        lines.append('        for _child in "${_children[@]}"; do')
+        lines.append(
+            '            [[ $_child == "$cur"* ]] && COMPREPLY+=( "$_child" )'
+        )
+        lines.append("        done")
+        lines.append("    fi")
+    if spec.options:
+        lines.append("    if (( no_opts == 0 )); then")
+        lines.append('        for _opt in "${_opts[@]}"; do')
+        lines.append(
+            '            [[ $_opt == "$cur"* ]] && COMPREPLY+=( "$_opt" )'
+        )
+        lines.append("        done")
+        lines.append("    fi")
+    lines.append("    return 0")
+    lines.append("}")
+    return lines
+
+
+def _render_equals_completion(
+    options: Sequence[_OptionSpec],
+    prog_name: str,
+) -> list[str]:
+    """Render completion for --option=value forms."""
+    lines = [
+        "    if [[ $no_opts -eq 0 && $cur == --*=* ]]; then",
+        "        _opt=${cur%%=*}",
+        "        cur=${cur#*=}",
+        '        case "$_opt" in',
+    ]
+    for option in options:
+        patterns = "|".join(
+            shlex.quote(opt) for opt in option.opts if opt.startswith("-")
+        )
+        if not patterns:
+            continue
+        lines.append(f"            {patterns})")
+        param_type = _narrow(option.param_type, 0)
+        lines.extend(_value_lines(param_type, "                "))
+        lines.append(
+            f'                _{_sanitize(prog_name)}_prefix_results "$_opt"'
+        )
+        lines.append("                compopt -o nospace 2>/dev/null || true")
+        lines.append("                return 0")
+        lines.append("                ;;")
+    lines.append("        esac")
+    lines.append("        cur=${COMP_WORDS[COMP_CWORD]}")
+    lines.append("    fi")
+    return lines
+
+
+def _render_pending_completion(
+    options: Sequence[_OptionSpec],
+    pending: str,
+    pending_index: str,
+) -> list[str]:
+    """Render completion for a value following a separate option."""
+    lines = [
+        f"    if [[ -n ${pending} ]]; then",
+        f'        case "${pending}:${pending_index}" in',
+    ]
+    for option in options:
+        key = shlex.quote(option.key)
+        if isinstance(option.param_type, click.Tuple):
+            for index in range(option.nargs):
+                lines.append(f"            {key}:{index})")
+                lines.extend(
+                    _value_lines(
+                        _narrow(option.param_type, index),
+                        "                ",
+                    )
+                )
+                lines.append("                ;;")
+        else:
+            lines.append(f"            {key}:*)")
+            lines.extend(_value_lines(option.param_type, "                "))
+            lines.append("                ;;")
+    lines.append("        esac")
+    lines.append("        return 0")
+    lines.append("    fi")
+    return lines
+
+
+def _render_positionals(
+    arguments: Sequence[_ArgumentSpec],
+) -> list[str]:
+    """Render completion for positional arguments."""
+    if not arguments:
+        return []
+    lines = ["    case $positionals in"]
+    start = 0
+    for argument in arguments:
+        if argument.nargs == -1:
+            pattern = "*"
+        else:
+            pattern = "|".join(
+                str(index) for index in range(start, start + argument.nargs)
+            )
+        lines.append(f"        {pattern})")
+        if isinstance(argument.param_type, click.Tuple):
+            lines.append(f"            case $((positionals - {start})) in")
+            for index, param_type in enumerate(argument.param_type.types):
+                lines.append(f"                {index})")
+                lines.extend(_value_lines(param_type, "                    "))
+                lines.append("                    ;;")
+            if argument.param_type.types:
+                lines.append("                *)")
+                lines.extend(
+                    _value_lines(
+                        argument.param_type.types[-1],
+                        "                    ",
+                    )
+                )
+                lines.append("                    ;;")
+            lines.append("            esac")
+        else:
+            lines.extend(_value_lines(argument.param_type, "            "))
+        lines.append("            ;;")
+        if argument.nargs != -1:
+            start += argument.nargs
+    lines.append("    esac")
+    return lines
+
+
+def _value_lines(param_type: _ParamType, indent: str) -> list[str]:
+    """Render completion lines for a click parameter type."""
+    if isinstance(param_type, click.Choice):
+        choices = " ".join(
+            shlex.quote(str(choice)) for choice in param_type.choices
+        )
+        return [
+            f"{indent}local -a _choices=({choices})",
+            f"{indent}local _choice",
+            f'{indent}for _choice in "${{_choices[@]}}"; do',
+            (
+                f'{indent}    [[ $_choice == "$cur"* ]] '
+                '&& COMPREPLY+=( "$_choice" )'
+            ),
+            f"{indent}done",
+        ]
+    if isinstance(param_type, click.Path):
+        if param_type.file_okay is False:
+            return _directory_lines(indent)
+        return _file_lines(indent)
+    if isinstance(param_type, click.File):
+        return _file_lines(indent)
+    if isinstance(
+        param_type,
+        (
+            click_types.IntParamType,
+            click_types.FloatParamType,
+            click_types.BoolParamType,
+        ),
+    ):
+        return []
+    return []
+
+
+def _file_lines(indent: str) -> list[str]:
+    """Render file completion lines."""
+    return [
+        f"{indent}if declare -F _filedir >/dev/null; then",
+        f"{indent}    _filedir",
+        f"{indent}else",
+        f'{indent}    COMPREPLY=( $(compgen -f -- "$cur") )',
+        f"{indent}fi",
+    ]
+
+
+def _directory_lines(indent: str) -> list[str]:
+    """Render directory completion lines."""
+    return [
+        f"{indent}if declare -F _filedir >/dev/null; then",
+        f"{indent}    _filedir -d",
+        f"{indent}else",
+        f'{indent}    COMPREPLY=( $(compgen -d -- "$cur") )',
+        f"{indent}fi",
+    ]
+
+
+def _narrow(param_type: _ParamType, index: int) -> _ParamType:
+    """Return the parameter type for one tuple element."""
+    if isinstance(param_type, click.Tuple) and param_type.types:
+        return param_type.types[min(index, len(param_type.types) - 1)]
+    return param_type
+
+
+def _sanitize(name: str) -> str:
+    """Return a safe bash function-name component."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", name)

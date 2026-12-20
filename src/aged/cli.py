@@ -49,9 +49,6 @@ def _completions_callback(
 ) -> None:
     if not value or ctx.resilient_parsing:
         return
-    group = ctx.command
-    if not isinstance(group, click.Group):
-        raise click.ClickException("--completions requires a command group")
     name = ctx.info_name or "aged"
     try:
         dist_version = version(name)
@@ -59,7 +56,10 @@ def _completions_callback(
         raise click.ClickException(
             f"cannot determine the installed version: {exc}"
         ) from exc
-    completions.install_bash_completion(group, name, dist_version)
+    try:
+        completions.install_bash_completion(ctx.command, name, dist_version)
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
     ctx.exit()
 
 

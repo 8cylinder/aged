@@ -138,11 +138,16 @@ To use it in this shell:
 ```
 
 The path goes to stdout and the instructions go to stderr. The script is
-static; rerun `aged --completions` after changing commands or options.
+written as `aged.bash` to the first `BASH_COMPLETION_USER_DIR` entry's
+`completions` directory, otherwise under `$XDG_DATA_HOME`, or
+`~/.local/share`, and any stale unsuffixed `aged` file is removed. The script
+is static; run `make install-completions` (also run by `make install`) after
+changing commands or options.
 
 The generated script needs bash 4.4 or newer and bash-completion 2.18 or newer
-for automatic loading. macOS ships bash 3.2 at `/bin/bash`; install a newer
-bash, for example with `brew install bash`. zsh is not supported.
+for automatic loading. aged warns when `bash` is missing from `PATH`. macOS
+ships bash 3.2 at `/bin/bash`; install a newer bash, for example with
+`brew install bash`. zsh is not supported.
 
 ## Man page
 
