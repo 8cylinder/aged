@@ -17,6 +17,7 @@ the encrypted version.
 - bash 4.4 or newer for bash completions.
 - bash-completion 2.18 or newer if you want completions to load automatically.
 - Linux or macOS. Other POSIX systems work when `pyrage` ships a wheel.
+- gitleaks 8.19 or newer to commit ([install instructions](https://github.com/gitleaks/gitleaks#installing)).
 
 ## Installation
 
@@ -166,13 +167,23 @@ use `make install` from a clone, or build it with `make man`.
 
 ```console
 make sync     # install dependencies
+make hooks    # install the git hook that blocks secrets
 make fmt      # format
 make lint     # lint and apply safe fixes
 make type     # type-check with ty
 make test     # run the tests with coverage
+make secrets  # scan the repository history for secrets
 make check    # fmt-check, lint-check, type, test, and man, without editing
 make build    # write the wheel and sdist to dist/
 ```
+
+`make hooks` sets `core.hooksPath` to `.githooks`; run it once per clone. The
+hook refuses commits when gitleaks is missing or older than 8.19. Commit with
+`git commit --no-verify` to bypass it. CI runs `make secrets`, so a bypassed
+secret is still caught before it reaches the default branch.
+
+`make secrets` scans the repository history with gitleaks and needs `gitleaks`
+on `PATH`.
 
 Run one test with:
 
