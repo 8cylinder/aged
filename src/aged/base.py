@@ -19,11 +19,11 @@ def _help_context_settings(kwargs: dict[str, Any]) -> dict[str, Any]:
 class AppCommand(click.Command):
     """A leaf command that reports AgedError cleanly."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # ruff: ignore[any-type]
         context_settings = _help_context_settings(kwargs)
         super().__init__(*args, context_settings=context_settings, **kwargs)
 
-    def invoke(self, ctx: click.Context) -> Any:  # noqa: ANN401
+    def invoke(self, ctx: click.Context) -> Any:  # ruff: ignore[any-type]
         try:
             return super().invoke(ctx)
         except AgedError as exc:
@@ -40,6 +40,6 @@ class AppGroup(click.Group):
     command_class = AppCommand
     group_class = type
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # ruff: ignore[any-type]
         context_settings = _help_context_settings(kwargs)
         super().__init__(*args, context_settings=context_settings, **kwargs)

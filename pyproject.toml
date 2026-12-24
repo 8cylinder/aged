@@ -55,13 +55,13 @@ target-version = "py315"
 preview = true
 
 [tool.ruff.lint]
-extend-select = ["ANN", "PGH003", "PYI"]
+extend-select = ["ANN", "blanket-type-ignore", "PYI"]
 
 [tool.ruff.lint.per-file-ignores]
 # Click's paragraph marker is a literal backspace (\b), which D301 forbids.
-"src/aged/cli.py" = ["D301"]
+"src/aged/cli.py" = ["escape-sequence-in-docstring"]
 # completions.py assembles a bash script from many small pieces.
-"src/aged/completions.py" = ["FURB113"]
+"src/aged/completions.py" = ["repeated-append"]
 
 [tool.ty.rules]
 blanket-ignore-comment = "error"
